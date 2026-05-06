@@ -1,0 +1,143 @@
+# ============================================================================
+#  Aliyun Reverse SSH Tunnel - Hardened systemd Unit Template
+# ----------------------------------------------------------------------------
+#  用途 : 实验室服务器主动连接阿里云堡垒，建立反向 SSH 隧道
+#  替代 : 你之前的 root@IP autossh 服务
+#  特点 :
+#    - 用专用 tunnel 用户登录阿里云（非 root）
+#    - 使用专用密钥（不复用其他业务密钥）
+#    - 多层 systemd 安全沙箱
+#    - 自动重连 + 失败限流
+#
+#  使用 :
+#    1. 把本文件复制到 /etc/systemd/system/aliyun-tunnel-<主机名>.service
+#    2. 替换下面所有 <尖括号> 标记的占位符
+#    3. 确认 /etc/lab-tunnel/aliyun_tunnel_key 已生成
+#    4. systemctl daemon-reload
+#    5. systemctl enable --now aliyun-tunnel-<主机名>.service
+#
+#  示例 (gpu-1, SSH=22001):
+#    -R 22001:localhost:22
+#
+#  注: v0.2 起只反向转发 SSH。Jupyter/TensorBoard 请从客户端
+#  用 LocalForward 按需转发 (更安全,也省阿里云端口):
+#    ssh -L 8888:localhost:8888 -p 22001 <你的用户>@<bastion>
+#
+#  调试 :
+#    journalctl -u aliyun-tunnel-<主机名> -f
+# ============================================================================
+
+[Unit]
+Description=Reverse SSH tunnel to Aliyun bastion (<主机名>)
+Documentation=https://github.com/your-repo/lab-server-security
+After=network-online.target
+Wants=network-online.target
+
+# 失败限流：10 分钟内重启超过 5 次就停止，避免日志被爆
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=root
+Group=root
+
+# autossh 环境变量
+Environment="AUTOSSH_GATETIME=0"
+Environment="AUTOSSH_PORT=0"
+Environment="AUTOSSH_LOGLEVEL=4"
+
+# 主命令：建立反向 SSH 隧道
+# - 使用专用密钥
+# - 心跳保活，断了立刻退出由 systemd 重启
+# - 严格 host key 检查（首次自动信任，之后不允许变化）
+ExecStart=/usr/bin/autossh -M 0 -N \
+    -i /etc/lab-tunnel/aliyun_tunnel_key \
+    -o ServerAliveInterval=60 \
+    -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes \
+    -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile=/etc/lab-tunnel/known_hosts \
+    -o IdentitiesOnly=yes \
+    -o PasswordAuthentication=no \
+    -o PubkeyAuthentication=yes \
+    -R <反向SSH端口>:localhost:22 \
+    tunnel@<阿里云IP>
+
+# 自动重启策略
+Restart=always
+RestartSec=15
+
+# ===== systemd 安全沙箱 =====
+# 即使 autossh 进程被攻陷，也尽量限制其能造成的破坏
+
+# 不允许提权
+NoNewPrivileges=true
+
+# 私有 /tmp（与其他服务隔离）
+PrivateTmp=true
+
+# 文件系统保护
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/etc/lab-tunnel /var/log
+
+# 内核保护
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+
+# 命名空间保护
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+# 系统调用过滤
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# 能力限制（autossh 不需要任何特殊能力）
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# 用户/组限制
+PrivateUsers=true
+
+# 锁定个人配置
+LockPersonality=true
+
+# 内存可执行限制
+MemoryDenyWriteExecute=true
+
+# 日志输出
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=aliyun-tunnel
+
+[Install]
+WantedBy=multi-user.target
+
+
+# ============================================================================
+#  为什么只转发 SSH(22)？
+# ============================================================================
+#  暴露的端口 = 攻击面。只留一个 SSH后:
+#    - 阿里云堡垒上每台机只占一个对外端口（省带宽, 好管理）
+#    - 学生先通过 SSH 鉴权(密钥)才能做任何后续业务
+#    - Jupyter/TBoard/Web 未经鉴权不暴露在公网
+#
+#  客户端访问 Jupyter 示例 (假设 GPU-1 分配到 22001):
+#      ssh -L 8888:localhost:8888 -p 22001 <你的用户>@<bastion>
+#      # 浏览器打开 http://localhost:8888
+#
+#  VS Code Remote-SSH 直接 ~/.ssh/config 里:
+#      Host lab-gpu-01
+#        HostName <bastion>
+#        Port 22001
+#        User <你的用户>
+#        IdentityFile ~/.ssh/id_ed25519
+# ============================================================================

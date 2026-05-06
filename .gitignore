@@ -1,0 +1,53 @@
+# lab-server-security :: .gitignore
+
+# 日志(运行时产生)
+*.log
+/var/log/
+
+# 备份目录(运行时产生,可能含敏感信息)
+*backup*/
+hardening_backup_*/
+lab-sec-backup_*/
+fortress_backups_*/
+
+# 临时文件
+*.tmp
+*.swp
+*.bak
+*~
+.DS_Store
+Thumbs.db
+
+# 私钥(永远不要提交)
+*.key
+*.pem
+*_rsa
+*_ed25519
+id_*
+
+# 真实的 authorized_keys(模板除外)
+authorized_keys
+!*.template
+!authorized_keys_*.template
+
+# 包含真实 IP/密钥的本地配置
+configs/local/
+configs/*.local
+.env
+.envrc
+
+# IDE
+.vscode/
+.idea/
+*.iml
+
+# Python(如果未来加 Python 工具)
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Node(如果未来加文档站点)
+node_modules/
+dist/
+build/
